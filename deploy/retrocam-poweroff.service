@@ -1,0 +1,7 @@
+[Unit]
+Description=Request an orderly power off
+
+[Service]
+Type=oneshot
+ExecStart=/bin/rm -f /run/retrocam/poweroff
+ExecStart=/usr/bin/systemctl --no-block poweroff

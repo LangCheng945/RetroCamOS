@@ -1,0 +1,2 @@
+/dev/root       /       ext4    ro                     0 0
+LABEL=RETRODATA  /data   ext4    rw,noatime,nodev,nosuid  0 2

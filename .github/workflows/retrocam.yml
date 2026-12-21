@@ -1,0 +1,41 @@
+name: RetroCam build
+on: [workflow_dispatch, push, pull_request]
+permissions:
+  contents: read
+jobs:
+  simulator:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libsdl2-dev libopencv-dev libglib2.0-dev
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build --parallel 2
+      - run: ctest --test-dir build --output-on-failure
+  sd-image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [min, full]
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential bc bison flex cpio rsync unzip wget file patch \
+            gettext python3 libncurses-dev libssl-dev libelf-dev liblz4-tool zstd gawk curl
+      - run: scripts/build-os.sh "${{ matrix.profile }}"
+        env:
+          RETROCAM_JOBS: 2
+      - name: Compress image
+        run: |
+          cd "build-os-${{ matrix.profile }}/images"
+          xz -T2 -3 -k retrocam-os.img
+          sha256sum retrocam-os.img.xz > retrocam-os.img.xz.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RetroCam-OS-Pi4-ARM64-${{ matrix.profile }}
+          path: |
+            build-os-${{ matrix.profile }}/images/retrocam-os.img.xz
+            build-os-${{ matrix.profile }}/images/retrocam-os.img.sha256
+            build-os-${{ matrix.profile }}/images/retrocam-os.img.xz.sha256

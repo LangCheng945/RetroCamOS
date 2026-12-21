@@ -1,0 +1,26 @@
+[Unit]
+Description=RetroCam LVGL camera
+After=systemd-user-sessions.service
+RequiresMountsFor=/data
+
+[Service]
+User=retrocam
+Group=retrocam
+RuntimeDirectory=retrocam
+RuntimeDirectoryMode=0750
+Environment=RETROCAM_DATA=/data/camera
+EnvironmentFile=-/etc/retrocam.env
+EnvironmentFile=-/data/retrocam.env
+ExecStart=/usr/libexec/retrocam-launch
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=15s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/data/camera
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+
+[Install]
+WantedBy=multi-user.target

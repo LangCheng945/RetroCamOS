@@ -1,0 +1,41 @@
+#!/usr/bin/env sh
+set -eu
+# On OS images, wait briefly for an SPI framebuffer before using HDMI.
+if [ -z "${RETROCAM_FB:-}" ]; then
+    fallback=
+    for attempt in 1 2 3; do
+        for item in /sys/class/graphics/fb*; do
+            [ -r "$item/name" ] || continue
+            name=$(cat "$item/name")
+            dev=/dev/${item##*/}
+            [ -w "$dev" ] || continue
+            case "$name" in
+                *ili9486*|*fbtft*) RETROCAM_FB=$dev; break ;;
+                *) fallback=${fallback:-$dev} ;;
+            esac
+        done
+        [ -z "${RETROCAM_FB:-}" ] || break
+        sleep 1
+    done
+    RETROCAM_FB=${RETROCAM_FB:-${fallback:-}}
+fi
+[ -n "${RETROCAM_FB:-}" ] || { echo "No writable framebuffer" >&2; exit 1; }
+
+set -- --boot --fb "$RETROCAM_FB" --data "${RETROCAM_DATA:-/data/camera}"
+if [ -f /usr/lib/retrocam/full ]; then
+    RETROCAM_CAMERA=${RETROCAM_CAMERA-/dev/video0}
+fi
+touch_dev=${RETROCAM_TOUCH-/dev/input/retrocam-touch}
+[ -z "${RETROCAM_CAMERA:-}" ] || set -- "$@" --camera "$RETROCAM_CAMERA"
+[ ! -r "$touch_dev" ] || set -- "$@" --touch "$touch_dev"
+[ -z "${RETROCAM_BATTERY:-}" ] || set -- "$@" --battery "$RETROCAM_BATTERY"
+[ "${RETROCAM_BLE_PRINT:-0}" != 1 ] || set -- "$@" --ble-print
+[ -z "${RETROCAM_MXW01:-}" ] || set -- "$@" --mxw01 "$RETROCAM_MXW01"
+[ "${RETROCAM_JPEG:-0}" != 1 ] || set -- "$@" --jpeg
+[ -z "${RETROCAM_UPDATE_URL:-}" ] || set -- "$@" --update-url "$RETROCAM_UPDATE_URL"
+
+# Optional space-separated switches from the administrator-owned environment file.
+set -f
+# shellcheck disable=SC2086
+set -- "$@" ${RETROCAM_TOUCH_ARGS:-}
+exec /usr/bin/retrocam "$@"

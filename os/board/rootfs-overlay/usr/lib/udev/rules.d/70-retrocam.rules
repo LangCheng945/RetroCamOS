@@ -1,0 +1,3 @@
+SUBSYSTEM=="graphics", KERNEL=="fb[0-9]*", GROUP="retrocam", MODE="0660"
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="ADS7846 Touchscreen", GROUP="retrocam", MODE="0660", SYMLINK+="input/retrocam-touch"
+SUBSYSTEM=="video4linux", KERNEL=="video[0-9]*", GROUP="retrocam", MODE="0660"

@@ -1,0 +1,6 @@
+# CONFIG_MODULES is not set
+# CONFIG_MEDIA_SUPPORT is not set
+# CONFIG_WLAN is not set
+# CONFIG_BT is not set
+CONFIG_BCMGENET=y
+CONFIG_BROADCOM_PHY=y
