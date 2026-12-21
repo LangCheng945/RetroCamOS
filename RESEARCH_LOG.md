@@ -22,6 +22,18 @@
   - A/B 雙槽、RAUC 簽章 bundle 下載、`tryboot` 切換與自動回滾：**尚未實作**。
 - **AI 協助範圍**：由 Antigravity 透過 Cloudflare MCP 部署 R2／Worker／自訂網域並執行 HTTPS 驗證，同步更新專案紀錄文件。
 
+## 2026-12-22 · A/B 分區設計盤點
+
+- **基準版本**：`2898903`。
+- **盤點範圍**：`os/board/genimage.cfg`、`cmdline.txt`、`config-min.txt`、`config-full.txt`、`post-image.sh`、`post-build.sh`、`rootfs-overlay/etc/fstab`、`scripts/check-image.py`、`.github/workflows/retrocam.yml`。
+- **關鍵發現**：
+  - 現有映像為 MBR 3 個主分區（`p1` `96M` FAT32 `RETROBOOT`、`p2` ext4 `ro` rootfs、`p3` `128M` ext4 `rw` `RETRODATA`）。
+  - `rootfs` 已為唯讀、`data` 已用 `LABEL=RETRODATA` 獨立掛載，適合升級為 MBR 4 個主分區（`boot`、`rootfs_a`、`rootfs_b`、`data`）搭配 Pi 4B `os_prefix` + `tryboot.txt`。
+  - `scripts/check-image.py` 目前寫死驗證 3 個分區與 `p3` 的 `RETRODATA` label，改為 A/B 時必須同步調整。
+  - `.github/workflows/retrocam.yml` 在每次 `push` 都會觸發 `min`/`full` Buildroot 建置（timeout 180 分鐘）；修改 `os/` 前應先確認實際 `rootfs.ext4` 大小再固定 A/B slot 容量。
+- **狀態標記**：A/B 雙槽實作與 RAUC 整合：**尚未實作**（本次為靜態設計盤點）。
+- **AI 協助範圍**：由 Antigravity 檢視既有 Buildroot 與 CI 設定並整理修改清單至 `docs/ota.md`、`HANDOFF.md`、`CHANGELOG.md` 與本紀錄。
+
 ## 新增試驗
 
 記錄公開 Git 提交、硬體型號、受測映像雜湊、環境、樣本、步驟與結果。請分開標示實機通過、模擬通過、已實作待驗證及尚未實作。效能方法見 [基準測試](BENCHMARK.md)，協議及 Linux 待驗項目見 [印表機協議](PRINTER_PROTOCOL.md)。
