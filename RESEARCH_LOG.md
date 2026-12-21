@@ -7,6 +7,21 @@
 - **AArch64 交叉編譯驗證**。先前精簡設定的執行檔在 QEMU user mode 能載入並進入 framebuffer 初始化。真實 Pi 周邊與開機請另行測試。
 - **HTTPS 與更新規則**。已用本機測試端點確認版本查詢接受明確信任的 CA、拒絕未受信任的憑證。Worker 範例使用 R2 測試替身測試回應。裝置部署與實際更新伺服器仍需驗收。
 
+## 2026-12-22 · Cloudflare OTA 版本檢查端點部署驗證
+
+- **基準版本**：`83184da`（`RetroCam OS 2.1.0`）。
+- **變更內容**：於維護者 Cloudflare 帳號建立私有 R2 bucket（`retrocam-releases`）、上傳 `retrocam-os/arm64/stable/version`（`2.1.0\n`，6 bytes）、以 `cloudflare/release-worker.mjs` 部署 Worker（`retrocam-ota`，綁定 `RETROCAM_RELEASES`，`compatibility_date` `2026-12-21`，開啟 Observability Logs／Traces），並綁定自訂 HTTPS 網域。實際網域、帳號 ID 與憑證 ID 依 `AGENTS.md` 去識別化，不寫入公開 Git。
+- **驗證環境**：Windows PowerShell `curl.exe --max-time 8`（不跟隨 redirect）。
+- **驗證結果（遠端端點檢查通過）**：
+  - `GET /retrocam-os/arm64/stable/version` → `200 OK`、`Content-Type: text/plain; charset=utf-8`、`Cache-Control: no-store`、`Content-Length: 6`、內容 `2.1.0\n`。
+  - `GET /other` → `404 Not Found`。
+  - `POST /retrocam-os/arm64/stable/version` → `405 Method Not Allowed`、`Allow: GET`。
+- **狀態標記**：
+  - Cloudflare 版本檢查端點部署與 HTTP 協定檢查：**已通過模擬／遠端端點測試**（非 Pi 實機）。
+  - Pi 4B 實機 `RETROCAM_UPDATE_URL` 與 UI 版本檢查：**已實作但尚未驗證**。
+  - A/B 雙槽、RAUC 簽章 bundle 下載、`tryboot` 切換與自動回滾：**尚未實作**。
+- **AI 協助範圍**：由 Antigravity 透過 Cloudflare MCP 部署 R2／Worker／自訂網域並執行 HTTPS 驗證，同步更新專案紀錄文件。
+
 ## 新增試驗
 
 記錄公開 Git 提交、硬體型號、受測映像雜湊、環境、樣本、步驟與結果。請分開標示實機通過、模擬通過、已實作待驗證及尚未實作。效能方法見 [基準測試](BENCHMARK.md)，協議及 Linux 待驗項目見 [印表機協議](PRINTER_PROTOCOL.md)。
