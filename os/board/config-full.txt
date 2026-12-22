@@ -10,3 +10,8 @@ enable_uart=1
 dtparam=i2c_arm=on
 # Enable only after confirming module wiring and logic levels.
 # dtoverlay=retrocam-panel
+# CSI is opt-in; verify the sensor before overriding auto-detection.
+# For an unrecognized module, use camera_auto_detect=0 and only its matching overlay.
+# camera_auto_detect=0
+# dtoverlay=ov5647
+# dtoverlay=imx219
