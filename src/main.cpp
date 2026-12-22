@@ -1,3 +1,4 @@
+#include "ui_language.hpp"
 #include "devices.hpp"
 #include "photo.hpp"
 #include "core/v5x.hpp"
@@ -19,6 +20,10 @@
 #include <optional>
 #include <stdexcept>
 #include <thread>
+
+#ifdef RETROCAM_ZH_TW_FONT
+extern "C" const lv_font_t retrocam_zh_tw_14;
+#endif
 
 namespace retro {
 namespace {
@@ -87,7 +92,7 @@ Options parse(int argc, char** argv)
 enum class Page { Camera, Album, Print, Filters, Settings, Update };
 enum class PrintStyle { Floyd, Sierra, Mxw01, EarlyFloyd };
 enum class Action { Camera, Album, Print, Filters, Settings, Capture, Previous, Next,
-                    UsePhoto, Send, Dither, Filter, Power, Cancel, Update, CheckUpdate, Palm, Face };
+                    UsePhoto, Send, Dither, Filter, Power, Cancel, Update, CheckUpdate, Palm, Face, Language };
 constexpr std::array<const char*, 6> filters{"Original", "Gamma", "Equalize", "Sharpen", "Floyd-Steinberg", "Sierra"};
 
 class App {
@@ -95,6 +100,22 @@ public:
     App(Options settings, Platform& output)
         : options(std::move(settings)), platform(output), camera(makeCamera(options.camera))
     {
+#ifdef RETROCAM_ZH_TW_FONT
+        chineseFontReady = true;
+        for (char32_t codepoint : U"相機簿列印濾鏡設定取景模擬拍照手掌人臉沒有片上一張下傳送儲存工作系統更新顯示表確認關消離開檢查中") {
+            if (!codepoint) continue;
+            lv_font_glyph_dsc_t glyph{};
+            if (!lv_font_get_glyph_dsc(&retrocam_zh_tw_14, &glyph, codepoint, 0) ||
+                glyph.is_placeholder || glyph.adv_w > 16 || glyph.box_w > 16) {
+                chineseFontReady = false;
+                break;
+            }
+        }
+        if (retrocam_zh_tw_14.line_height > 18) chineseFontReady = false;
+#endif
+        language = readUiLanguage(options.data);
+        if (!chineseFontReady && language == UiLanguage::TraditionalChinese)
+            notice = "Chinese font unavailable; showing English";
         if (options.visionDemo || !options.camera.empty())
             vision = makeVision(options.models, options.visionDemo);
         display = lv_display_create(width, height);
@@ -181,6 +202,7 @@ private:
         lv_obj_set_width(obj, maxWidth);
         lv_label_set_long_mode(obj, LV_LABEL_LONG_MODE_DOTS);
         lv_obj_set_style_text_color(obj, lv_color_hex(color), 0);
+        uiFont(obj, value);
         lv_label_set_text(obj, value);
         return obj;
     }
@@ -329,6 +351,7 @@ private:
         lv_obj_set_style_bg_color(obj, lv_color_hex(selected ? accent : panel), 0);
         lv_obj_set_style_shadow_width(obj, 0, 0);
         auto* caption = lv_label_create(obj);
+        uiFont(caption, name);
         lv_label_set_text(caption, name);
         lv_obj_set_style_text_color(caption, lv_color_hex(selected ? background : text), 0);
         lv_obj_center(caption);
@@ -365,6 +388,22 @@ private:
         lv_obj_invalidate(imageWidget);
     }
 
+    const char* ui(const char* english, const char* chinese) const
+    {
+        return chineseFontReady && language == UiLanguage::TraditionalChinese ? chinese : english;
+    }
+
+    void uiFont(lv_obj_t* obj, const char* value) const
+    {
+#ifdef RETROCAM_ZH_TW_FONT
+        if (chineseFontReady && static_cast<unsigned char>(value[0]) >= 128)
+            lv_obj_set_style_text_font(obj, &retrocam_zh_tw_14, 0);
+#else
+        (void)obj;
+        (void)value;
+#endif
+    }
+
     void draw(Page target)
     {
         if (target != page) {
@@ -379,7 +418,7 @@ private:
         lv_obj_remove_flag(root, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_set_style_bg_color(root, lv_color_hex(background), 0);
         lv_obj_set_style_text_font(root, &lv_font_montserrat_14, 0);
-        const std::array<const char*, 5> names{"Camera", "Album", "Print", "Filters", "Settings"};
+        const std::array<const char*, 5> names{ui("Camera", "相機"), ui("Album", "相簿"), ui("Print", "列印"), ui("Filters", "濾鏡"), ui("Settings", "設定")};
         auto* title = label(root, 14, 10, "RetroCam  /  2.0", accent, 190);
         lv_obj_set_style_text_font(title, &lv_font_montserrat_18, 0);
         batteryLabel = label(root, 386, 12, battery(options.capacity, options.simulator).c_str(), dim, 86);
@@ -397,50 +436,51 @@ private:
             lv_obj_set_style_border_width(faceWidget, 2, 0);
             lv_obj_set_style_radius(faceWidget, 4, 0);
             lv_obj_add_flag(faceWidget, LV_OBJ_FLAG_HIDDEN);
-            label(root, 337, 64, "VIEWFINDER", dim, 130);
-            label(root, 337, 92, options.camera.empty() ? "Simulated" : "USB UVC", text, 130);
+            label(root, 337, 64, ui("VIEWFINDER", "取景"), dim, 130);
+            label(root, 337, 92, options.camera.empty() ? ui("Simulated", "模擬") : "USB UVC", text, 130);
             label(root, 337, 119, filters[int(filter)], dim, 130);
-            button(336, 157, 132, 47, "Capture", Action::Capture, true);
-            button(336, 208, 64, 35, "Palm", Action::Palm, palmEnabled);
-            button(404, 208, 64, 35, "Face", Action::Face, faceEnabled);
+            button(336, 157, 132, 47, ui("Capture", "拍照"), Action::Capture, true);
+            button(336, 208, 64, 35, ui("Palm", "手掌"), Action::Palm, palmEnabled);
+            button(404, 208, 64, 35, ui("Face", "人臉"), Action::Face, faceEnabled);
         } else if (page == Page::Album) {
             image(selected, 310, 196, 171, 141);
-            label(root, 337, 62, photos.empty() ? "No photos" :
+            label(root, 337, 62, photos.empty() ? ui("No photos", "沒有照片") :
                   (std::to_string(photoIndex + 1) + " / " + std::to_string(photos.size())).c_str(), dim, 130);
-            button(336, 90, 63, 42, "Prev", Action::Previous);
-            button(405, 90, 63, 42, "Next", Action::Next);
-            button(336, 155, 132, 48, "Print photo", Action::UsePhoto, true);
+            button(336, 90, 63, 42, ui("Prev", "上一張"), Action::Previous);
+            button(405, 90, 63, 42, ui("Next", "下一張"), Action::Next);
+            button(336, 155, 132, 48, ui("Print photo", "列印照片"), Action::UsePhoto, true);
         } else if (page == Page::Print) {
             if (raster.height) image(preview(raster), 258, 196, 156, 141);
             label(root, 295, 57, "384 px / 1-bit", dim, 171);
             button(293, 89, 175, 44, printLabel(), Action::Dither);
-            button(293, 148, 175, 50, (options.blePrint || !options.mxw01.empty()) ? "Send to printer" : "Save print job", Action::Send, true);
+            button(293, 148, 175, 50, (options.blePrint || !options.mxw01.empty()) ? ui("Send to printer", "傳送列印") : ui("Save print job", "儲存工作"), Action::Send, true);
             label(root, 295, 211, !options.mxw01.empty() ? "MXW01 via BlueZ" : options.blePrint ? "BLE printer" : "Simulated printer", dim, 171);
         } else if (page == Page::Filters) {
-            label(root, 18, 52, "Capture filter", dim);
+            label(root, 18, 52, ui("Capture filter", "拍照濾鏡"), dim);
             for (int i = 0; i < int(filters.size()); ++i)
                 button(18 + (i % 2) * 226, 84 + (i / 2) * 51, 218, 43, filters[i], Action::Filter,
                        i == int(filter), static_cast<Filter>(i));
         } else if (page == Page::Update) {
-            label(root, 18, 54, "System update", accent);
+            label(root, 18, 54, ui("System update", "系統更新"), accent);
             label(root, 18, 85, "Installed   " RETROCAM_VERSION);
             label(root, 18, 112, ("Available   " + (update.version.empty() ? std::string("--") : update.version)).c_str());
             label(root, 18, 139, update.message.c_str(), dim);
             label(root, 18, 230, "A/B installation and rollback pending", dim);
-            button(18, 173, 175, 43, updateJob.valid() ? "Checking..." : "Check for update", Action::CheckUpdate, true);
+            button(18, 173, 175, 43, updateJob.valid() ? ui("Checking...", "檢查中") : ui("Check for update", "檢查更新"), Action::CheckUpdate, true);
         } else {
-            label(root, 18, 59, "Display", accent, 140);
+            label(root, 18, 59, ui("Display", "顯示"), accent, 140);
             label(root, 160, 59, options.simulator ? "SDL2  /  480 x 320" : "Linux framebuffer  /  480 x 320", text, 300);
-            label(root, 18, 94, "Storage", accent, 140);
+            label(root, 18, 94, ui("Storage", "儲存"), accent, 140);
             label(root, 160, 94, options.data.c_str(), text, 300);
-            label(root, 18, 129, "Printer", accent, 140);
+            label(root, 18, 129, ui("Printer", "印表機"), accent, 140);
             label(root, 160, 129, (options.blePrint || !options.mxw01.empty()) ? "BlueZ GATT" : "PBM spool", text, 300);
             if (confirmPower) {
-                button(18, 175, 165, 45, "Confirm power off", Action::Power, true);
-                button(195, 175, 120, 45, "Cancel", Action::Cancel);
+                button(18, 175, 165, 45, ui("Confirm power off", "確認關機"), Action::Power, true);
+                button(195, 175, 120, 45, ui("Cancel", "取消"), Action::Cancel);
             } else {
-                button(18, 175, 165, 45, options.simulator ? "Exit simulator" : "Power off", Action::Power);
-                button(195, 175, 165, 45, "System update", Action::Update);
+                button(18, 175, 165, 45, options.simulator ? ui("Exit simulator", "離開模擬") : ui("Power off", "關機"), Action::Power);
+                button(195, 175, 165, 45, ui("System update", "系統更新"), Action::Update);
+                button(365, 175, 105, 45, language == UiLanguage::English ? "Lang: EN" : "Lang: ZH-TW", Action::Language);
             }
         }
         status = label(root, 14, 246, notice.c_str(), dim);
@@ -521,6 +561,16 @@ private:
                 }
                 break;
             case Action::Settings: confirmPower = false; draw(Page::Settings); break;
+            case Action::Language: {
+                const auto next = language == UiLanguage::English ? UiLanguage::TraditionalChinese : UiLanguage::English;
+                if (saveUiLanguage(options.data, next)) {
+                    language = next;
+                    notice = !chineseFontReady && language == UiLanguage::TraditionalChinese
+                        ? "Chinese font unavailable; showing English" : "";
+                } else notice = "Could not save language preference";
+                draw(Page::Settings);
+                break;
+            }
             case Action::Capture: {
                 if (!lastFrame) throw std::runtime_error("No camera frame");
                 lastCapture = lastFrame;
@@ -724,6 +774,8 @@ private:
     std::future<UpdateStatus> updateJob;
     std::future<void> printJob;
     Options options;
+    UiLanguage language = UiLanguage::English;
+    bool chineseFontReady = false;
     Platform& platform;
     std::unique_ptr<Camera> camera;
     lv_display_t* display = nullptr;
