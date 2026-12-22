@@ -11,7 +11,9 @@
 #include <chrono>
 #include <csignal>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
+#include <unistd.h>
 #include <future>
 #include <iostream>
 #include <optional>
@@ -126,20 +128,7 @@ public:
 
     void run()
     {
-        if (options.boot) {
-            root = lv_screen_active();
-            lv_obj_set_style_bg_color(root, lv_color_hex(background), 0);
-            auto* logo = label(root, 0, 0, "RetroCam OS", accent, 480);
-            lv_obj_set_style_text_font(logo, &lv_font_montserrat_28, 0);
-            lv_obj_set_style_text_align(logo, LV_TEXT_ALIGN_CENTER, 0);
-            lv_obj_center(logo);
-            const auto until = Clock::now() + std::chrono::milliseconds(900);
-            while (!stopping && Clock::now() < until && platform.poll()) {
-                lv_timer_handler();
-                platform.present();
-                std::this_thread::sleep_for(std::chrono::milliseconds(15));
-            }
-        }
+        if (options.boot && !showBootPost()) return;
         draw(Page::Camera);
         if (options.exercise) {
             exercise();
@@ -194,6 +183,141 @@ private:
         lv_obj_set_style_text_color(obj, lv_color_hex(color), 0);
         lv_label_set_text(obj, value);
         return obj;
+    }
+
+
+    bool showBootPost()
+    {
+        constexpr std::uint32_t green = 0xa3edb9, amber = 0xf0c586, edge = 0x42574e;
+        root = lv_screen_active();
+        lv_obj_clean(root);
+        lv_obj_remove_flag(root, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_style_bg_color(root, lv_color_hex(0x101d1a), 0);
+        lv_obj_set_style_text_font(root, &lv_font_montserrat_14, 0);
+        auto block = [&](int x, int y, int w, int h, std::uint32_t color) {
+            auto* obj = lv_obj_create(root);
+            lv_obj_remove_style_all(obj);
+            lv_obj_remove_flag(obj, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_set_pos(obj, x, y);
+            lv_obj_set_size(obj, w, h);
+            lv_obj_set_style_bg_color(obj, lv_color_hex(color), 0);
+            lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
+            return obj;
+        };
+        auto* mark = block(29, 30, 39, 29, 0x101d1a);
+        lv_obj_set_style_radius(mark, 5, 0);
+        lv_obj_set_style_border_width(mark, 2, 0);
+        lv_obj_set_style_border_color(mark, lv_color_hex(text), 0);
+        block(35, 26, 12, 5, text);
+        auto* lens = block(42, 37, 14, 14, 0x101d1a);
+        lv_obj_set_style_radius(lens, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_border_width(lens, 2, 0);
+        lv_obj_set_style_border_color(lens, lv_color_hex(green), 0);
+        block(59, 35, 3, 3, amber);
+        auto* title = label(root, 81, 25, "RetroCam OS", text, 350);
+        lv_obj_set_style_text_font(title, &lv_font_montserrat_28, 0);
+        label(root, 84, 56, "POWER-ON SELF-TEST", dim, 360);
+        block(29, 79, 422, 1, edge);
+
+        struct Result { const char* message; std::uint32_t color; };
+        const char* const names[] = {"Display", "Touch controller", "Camera", "Bluetooth", "Printer", "Storage"};
+        const auto start = Clock::now();
+        std::array<Result, 6> values{{
+            {options.simulator ? "SIMULATED" : "READY", options.simulator ? dim : green},
+            {options.simulator ? "SIMULATED" : platform.touchAvailable() ? "DETECTED" :
+                "NOT DETECTED", options.simulator ? dim : platform.touchAvailable() ? green : amber},
+            {options.camera.empty() ? "SIMULATED" : "CHECKING", dim},
+            {"NOT CHECKED", dim},
+            {(!options.blePrint && options.mxw01.empty()) ? "QUEUE ONLY" : "NOT CHECKED", dim},
+            {"CHECKING", dim}
+        }};
+        std::array<lv_obj_t*, 6> dots{}, results{};
+        auto paint = [&](std::size_t i) {
+            lv_label_set_text(results[i], values[i].message);
+            lv_obj_set_style_text_color(results[i], lv_color_hex(values[i].color), 0);
+            lv_obj_set_style_bg_color(dots[i], lv_color_hex(values[i].color), 0);
+        };
+        for (std::size_t i = 0; i < values.size(); ++i) {
+            const int y = 90 + 26 * static_cast<int>(i);
+            dots[i] = block(31, y + 4, 9, 9, dim);
+            lv_obj_set_style_radius(dots[i], 2, 0);
+            label(root, 54, y, names[i], text, 200);
+            results[i] = label(root, 250, y, "", dim, 192);
+            lv_obj_set_style_text_align(results[i], LV_TEXT_ALIGN_RIGHT, 0);
+            block(29, y + 21, 422, 1, 0x263a33);
+            paint(i);
+        }
+        block(29, 251, 422, 4, edge);
+        auto* progress = block(29, 251, 1, 4, green);
+        auto* footer = label(root, 29, 271, "Checking devices", dim, 422);
+
+        const auto show = [&] { lv_timer_handler(); platform.present(); };
+        if (stopping || !platform.poll()) return false;
+        lv_refr_now(display);
+        platform.present();
+        auto photos = std::filesystem::path(options.data) / "photos";
+        std::error_code err;
+        std::filesystem::create_directories(photos, err);
+        bool storageReady = false;
+        if (!err) {
+            auto probe = (photos / ".retrocam-post-XXXXXX").string();
+            const int fd = ::mkstemp(probe.data());
+            if (fd >= 0) {
+                const bool removed = ::unlink(probe.c_str()) == 0;
+                const bool written = removed && ::write(fd, "1", 1) == 1;
+                const bool closed = ::close(fd) == 0;
+                storageReady = written && closed;
+            }
+        }
+        values[5] = storageReady ? Result{"WRITABLE", green} : Result{"NOT WRITABLE", amber};
+        paint(5);
+        if (!options.simulator) {
+            std::filesystem::directory_iterator it("/sys/class/bluetooth", err), end;
+            bool detected = false;
+            for (; !err && it != end; it.increment(err)) {
+                const auto name = it->path().filename().string();
+                if (name.size() > 3 && name.compare(0, 3, "hci") == 0 &&
+                    name.find_first_not_of("0123456789", 3) == std::string::npos) {
+                    detected = true;
+                    break;
+                }
+            }
+            values[3] = detected ? Result{"ADAPTER FOUND", green} :
+                err && err != std::errc::no_such_file_or_directory ? Result{"NOT CHECKED", dim} :
+                Result{"NOT DETECTED", amber};
+            paint(3);
+        }
+
+        bool cameraReady = options.camera.empty();
+        const auto deadline = start + std::chrono::milliseconds(1800);
+        const auto minimum = start + std::chrono::milliseconds(900);
+        while (!stopping && platform.poll()) {
+            const auto now = Clock::now();
+            if (!cameraReady && camera->latest().first) {
+                cameraReady = true;
+                values[2] = {"FIRST FRAME OK", green};
+                paint(2);
+            }
+            if ((cameraReady && now >= minimum) || now >= deadline) {
+                if (!cameraReady) {
+                    values[2] = {"NO FRAME YET", amber};
+                    paint(2);
+                }
+                lv_label_set_text(footer, "Launching camera...");
+                lv_obj_set_width(progress, 422);
+                lv_refr_now(display);
+                platform.present();
+                for (std::size_t i = 0; i < values.size(); ++i)
+                    std::clog << "POST " << names[i] << ": " << values[i].message << '\n';
+                return true;
+            }
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - start).count();
+            lv_obj_set_width(progress, std::clamp(static_cast<int>(elapsed * 422 / 1800), 1, 421));
+            show();
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+        return false;
     }
 
     void button(int x, int y, int w, int h, const char* name, Action action, bool selected = false, Filter choice = Filter::Original)
