@@ -2,7 +2,7 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 variant=${1:-min}
-case "$variant" in min|full) ;; *) echo "Usage: $0 [min|full]" >&2; exit 2;; esac
+case "$variant" in min|full|full_cloud) ;; *) echo "Usage: $0 [min|full|full_cloud]" >&2; exit 2;; esac
 
 version=2025.02.10
 out=${RETROCAM_OS_OUT:-"$root/build-os-$variant"}
