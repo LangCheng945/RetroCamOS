@@ -55,6 +55,8 @@ public:
         memory = static_cast<std::uint8_t*>(mapping);
     }
 
+    bool touchAvailable() const override { return touch.value >= 0; }
+
     ~Framebuffer() override { munmap(memory, fixed.smem_len); }
 
     bool poll() override
