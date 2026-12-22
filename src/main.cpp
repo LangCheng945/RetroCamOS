@@ -756,6 +756,7 @@ private:
             prepare();
             if (qrOnPrint) throw std::runtime_error("Cloud exercise printed an unconfirmed QR");
             const auto receipt = queue / "public" / (token + ".url");
+            fs::create_directories(receipt.parent_path());
             const std::string link = options.cloudBase + "/" + token + "\n";
             savePhotoBytes(receipt, std::vector<std::uint8_t>(link.begin(), link.end()));
             prepare();
