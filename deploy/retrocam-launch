@@ -27,6 +27,7 @@ if [ -f /usr/lib/retrocam/full ]; then
 fi
 touch_dev=${RETROCAM_TOUCH-/dev/input/retrocam-touch}
 [ -z "${RETROCAM_CAMERA:-}" ] || set -- "$@" --camera "$RETROCAM_CAMERA"
+[ -z "${RETROCAM_USB_CAMERA:-}" ] || set -- "$@" --usb-camera "$RETROCAM_USB_CAMERA"
 [ ! -r "$touch_dev" ] || set -- "$@" --touch "$touch_dev"
 [ -z "${RETROCAM_BATTERY:-}" ] || set -- "$@" --battery "$RETROCAM_BATTERY"
 [ "${RETROCAM_BLE_PRINT:-0}" != 1 ] || set -- "$@" --ble-print
