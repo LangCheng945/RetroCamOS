@@ -1,5 +1,6 @@
 #include "devices.hpp"
 #include "photo.hpp"
+#include "print_qr.hpp"
 #include "core/v5x.hpp"
 #include "platform.hpp"
 #include "update.hpp"
@@ -17,6 +18,8 @@
 #include <future>
 #include <iostream>
 #include <optional>
+#include <random>
+#include <fcntl.h>
 #include <stdexcept>
 #include <thread>
 
@@ -28,6 +31,7 @@ void stop(int) { stopping = 1; }
 
 struct Options {
     std::string fb, camera, capacity, mxw01, updateUrl, data = "data";
+    std::string cloudBase;
     std::string models = "/usr/share/retrocam/models";
     bool visionDemo = false;
     TouchConfig touch;
@@ -57,6 +61,7 @@ Options parse(int argc, char** argv)
         else if (arg == "--invert-y") options.touch.invertY = true;
         else if (arg == "--battery") options.capacity = value();
         else if (arg == "--jpeg") options.jpeg = true;
+        else if (arg == "--cloud-base") options.cloudBase = value();
         else if (arg == "--mxw01") options.mxw01 = value();
         else if (arg == "--models") options.models = value();
         else if (arg == "--vision-demo") options.visionDemo = true;
@@ -68,8 +73,19 @@ Options parse(int argc, char** argv)
         else if (arg == "--frames") options.frames = std::stoi(value());
         else throw std::invalid_argument("Unknown option " + arg);
     }
+    if (options.exercise && !options.cloudBase.empty() && options.cloudBase != "https://example.invalid")
+        throw std::invalid_argument("Cloud exercise requires example.invalid");
     if (options.visionDemo && (!options.simulator || !options.camera.empty()))
         throw std::invalid_argument("Vision demo requires the simulated SDL camera");
+    if (!options.cloudBase.empty()) {
+        while (options.cloudBase.size() > 8 && options.cloudBase.back() == '/') options.cloudBase.pop_back();
+        const auto host = options.cloudBase.size() > 8 ? options.cloudBase.substr(8) : std::string{};
+        if (options.cloudBase.rfind("https://", 0) != 0 || host.empty() ||
+            options.cloudBase.size() > 42 ||
+            host.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") != std::string::npos)
+            throw std::invalid_argument("Cloud photo base must be a short HTTPS origin");
+        options.jpeg = true;
+    }
     if (options.jpeg && !jpegAvailable()) throw std::invalid_argument("JPEG codec unavailable");
     if (!options.mxw01.empty() && options.blePrint) throw std::invalid_argument("Select one printer profile");
 #ifndef RETROCAM_BLUEZ
@@ -82,6 +98,82 @@ Options parse(int argc, char** argv)
     if (options.blePrint) throw std::invalid_argument("No vendor printer profile is installed");
 #endif
     return options;
+}
+
+constexpr std::string_view legacyAlphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+
+std::string cloudToken(const fs::path& photo)
+{
+    const auto name = photo.filename().string();
+    if (name.size() != 15 || name.front() != 'P' || name.substr(11) != ".jpg") return {};
+    const auto token = name.substr(1, 10);
+    return token.find_first_not_of(legacyAlphabet) == std::string::npos ? token : std::string{};
+}
+
+void syncFile(const fs::path& path, bool directory = false)
+{
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | (directory ? O_DIRECTORY : 0));
+    if (fd == -1) throw std::runtime_error("Could not open cloud queue item for sync");
+    const int result = ::fsync(fd);
+    ::close(fd);
+    if (result != 0) throw std::runtime_error("Could not make cloud queue item durable");
+}
+
+fs::path cloudCapturePath(const fs::path& photos)
+{
+    fs::create_directories(photos);
+    std::random_device random;
+    std::uniform_int_distribution<int> letter(0, int(legacyAlphabet.size()) - 1);
+    for (int attempt = 0; attempt < 32; ++attempt) {
+        std::string token;
+        for (int i = 0; i < 10; ++i) token += legacyAlphabet[letter(random)];
+        auto path = photos / ("P" + token + ".jpg");
+        const auto queue = photos.parent_path() / "drive-queue";
+        if (!fs::exists(path) && !fs::exists(queue / "inbox" / (token + ".request")) &&
+            !fs::exists(queue / "public" / (token + ".url"))) return path;
+    }
+    throw std::runtime_error("Could not allocate a cloud photo ID");
+}
+
+void queueCloudPhoto(const fs::path& base, const fs::path& photo)
+{
+    const auto token = cloudToken(photo);
+    if (token.empty()) throw std::runtime_error("Invalid cloud photo ID");
+    const auto inbox = base / "drive-queue" / "inbox";
+    fs::create_directories(inbox);
+    syncFile(photo);
+    syncFile(photo.parent_path(), true);
+    syncFile(inbox.parent_path(), true);
+    syncFile(base, true);
+    const auto temp = newJob(inbox, ".tmp");
+    const auto request = inbox / (token + ".request");
+    try {
+        const auto line = photo.filename().string() + "\n";
+        savePhotoBytes(temp, std::vector<std::uint8_t>(line.begin(), line.end()));
+        syncFile(temp);
+        fs::create_hard_link(temp, request); // publish atomically without replacing an existing request
+        fs::remove(temp);
+        syncFile(inbox, true);
+    } catch (...) {
+        std::error_code ec;
+        fs::remove(temp, ec);
+        throw;
+    }
+}
+
+std::string confirmedPhotoUrl(const Options& options, const fs::path& photo)
+{
+    if (options.cloudBase.empty() || photo.empty()) return {};
+    const auto token = cloudToken(photo);
+    if (token.empty()) return {};
+    const auto expected = options.cloudBase + "/" + token;
+    std::ifstream marker(fs::path(options.data) / "drive-queue" / "public" / (token + ".url"), std::ios::binary);
+    if (!marker) return {};
+    std::string actual(expected.size()+2, '\0');
+    marker.read(actual.data(), std::streamsize(actual.size()));
+    actual.resize(std::size_t(marker.gcount()));
+    if (actual == expected || actual == expected + "\n") return expected;
+    return {};
 }
 
 enum class Page { Camera, Album, Print, Filters, Settings, Update };
@@ -412,7 +504,7 @@ private:
             button(336, 155, 132, 48, "Print photo", Action::UsePhoto, true);
         } else if (page == Page::Print) {
             if (raster.height) image(preview(raster), 258, 196, 156, 141);
-            label(root, 295, 57, "384 px / 1-bit", dim, 171);
+            label(root, 295, 57, qrOnPrint ? "384 px / QR ready" : "384 px / 1-bit", dim, 171);
             button(293, 89, 175, 44, printLabel(), Action::Dither);
             button(293, 148, 175, 50, (options.blePrint || !options.mxw01.empty()) ? "Send to printer" : "Save print job", Action::Send, true);
             label(root, 295, 211, !options.mxw01.empty() ? "MXW01 via BlueZ" : options.blePrint ? "BLE printer" : "Simulated printer", dim, 171);
@@ -478,10 +570,13 @@ private:
     void prepare()
     {
         raster = {};
+        qrOnPrint = false;
         if (!printSource) return;
         if (!options.mxw01.empty() || printStyle == PrintStyle::Mxw01) raster = v5x::fromFrame(printSource);
         else if (printStyle == PrintStyle::EarlyFloyd) raster = earlyFloyd(printSource);
         else raster = rasterize(printSource, printStyle == PrintStyle::Sierra ? Filter::Sierra : Filter::FloydSteinberg);
+        if (const auto url = confirmedPhotoUrl(options, printPhoto); !url.empty())
+            qrOnPrint = overlayPrintQr(raster, url, PrintQrLayout::FourModuleQuietZone);
     }
 
     void dispatch(Action action)
@@ -493,6 +588,8 @@ private:
             case Action::Album: reloadAlbum(); draw(Page::Album); break;
             case Action::Print:
                 printSource = selected ? selected : lastCapture ? lastCapture : lastFrame;
+                printPhoto = selected && photoIndex < photos.size() ? photos[photoIndex] :
+                             lastCapture ? lastPhoto : fs::path{};
                 prepare();
                 if (!printSource) notice = "Capture or select a photo first";
                 draw(Page::Print); break;
@@ -524,12 +621,22 @@ private:
             case Action::Capture: {
                 if (!lastFrame) throw std::runtime_error("No camera frame");
                 lastCapture = lastFrame;
+                lastPhoto.clear(); // do not reuse the previous ID if this save fails
                 selected = {};
-                const auto path = newJob(fs::path(options.data) / "photos", options.jpeg ? ".jpg" : ".ppm");
+                const auto dir = fs::path(options.data) / "photos";
+                const auto path = options.cloudBase.empty() ? newJob(dir, options.jpeg ? ".jpg" : ".ppm") : cloudCapturePath(dir);
                 if (options.jpeg) saveJpeg(path, lastCapture);
                 else savePhoto(path, apply(lastCapture, filter));
                 lastPhoto = path;
                 notice = "Photo saved";
+                if (!options.cloudBase.empty()) {
+                    try {
+                        queueCloudPhoto(options.data, path);
+                        notice = "Photo saved; cloud upload queued";
+                    } catch (const std::exception&) {
+                        notice = "Photo saved locally; cloud queue unavailable";
+                    }
+                }
                 lv_label_set_text(status, notice.c_str());
                 break;
             }
@@ -542,10 +649,12 @@ private:
                 draw(Page::Album); break;
             case Action::UsePhoto:
                 printSource = options.jpeg && photoIndex < photos.size() && photos[photoIndex] == lastPhoto && lastCapture ? lastCapture : selected;
+                printPhoto = printSource && photoIndex < photos.size() ? photos[photoIndex] : fs::path{};
                 prepare();
                 if (!printSource) notice = "Select a photo first";
                 draw(Page::Print); break;
             case Action::Send: {
+                if (!options.cloudBase.empty()) prepare(); // receipt may have arrived after preview
                 if (!raster.height) throw std::runtime_error("No print preview");
 #ifdef RETROCAM_BLUEZ
                 if (!options.mxw01.empty()) {
@@ -634,6 +743,27 @@ private:
             handlePendingAction();
         };
         for (const auto& [x, y] : buttons) tap(x, y);
+        if (!options.cloudBase.empty()) {
+            const auto token = cloudToken(lastPhoto);
+            const auto queue = fs::path(options.data) / "drive-queue";
+            std::ifstream request(queue / "inbox" / (token + ".request"));
+            std::string basename;
+            if (token.empty() || !fs::is_regular_file(lastPhoto) || !std::getline(request, basename) ||
+                basename != lastPhoto.filename().string())
+                throw std::runtime_error("Cloud exercise did not queue matching original JPEG");
+            printPhoto = lastPhoto;
+            printSource = lastCapture;
+            prepare();
+            if (qrOnPrint) throw std::runtime_error("Cloud exercise printed an unconfirmed QR");
+            const auto receipt = queue / "public" / (token + ".url");
+            const std::string link = options.cloudBase + "/" + token + "\n";
+            savePhotoBytes(receipt, std::vector<std::uint8_t>(link.begin(), link.end()));
+            prepare();
+            if (!qrOnPrint) throw std::runtime_error("Cloud exercise missed matching confirmed QR");
+            printPhoto.clear();
+            prepare();
+            if (qrOnPrint) throw std::runtime_error("Cloud exercise reused another photo's QR");
+        }
         tap(426, 293);
         tap(267, 195);
         tap(98, 195);
@@ -737,7 +867,8 @@ private:
     std::optional<Action> pending;
     Filter filter = Filter::Original, nextFilter = Filter::Original;
     Frame lastFrame, lastCapture, selected, printSource;
-    fs::path lastPhoto;
+    fs::path lastPhoto, printPhoto;
+    bool qrOnPrint = false;
     PrintStyle printStyle = PrintStyle::Floyd;
     Raster raster;
     std::vector<fs::path> photos;
