@@ -31,4 +31,15 @@ define RETROCAM_INSTALL_INIT_SYSTEMD
 		$(INSTALL) -D -m 0644 $(@D)/deploy/$$unit $(TARGET_DIR)/usr/lib/systemd/system/$$unit || exit; \
 	done
 endef
+ifeq ($(BR2_PACKAGE_PYTHON3_SSL),y)
+RETROCAM_DEPENDENCIES += python3
+define RETROCAM_INSTALL_DRIVE
+	$(INSTALL) -D -m 0644 $(@D)/tools/retrocam_drive_queue.py $(TARGET_DIR)/usr/libexec/retrocam-drive/retrocam_drive_queue.py
+	$(INSTALL) -D -m 0644 $(@D)/tools/retrocam_drive_worker.py $(TARGET_DIR)/usr/libexec/retrocam-drive/retrocam_drive_worker.py
+	for unit in retrocam-drive.service retrocam-drive.timer; do \
+		$(INSTALL) -D -m 0644 $(@D)/deploy/$unit $(TARGET_DIR)/usr/lib/systemd/system/$unit || exit; \
+	done
+endef
+RETROCAM_POST_INSTALL_TARGET_HOOKS += RETROCAM_INSTALL_DRIVE
+endif
 $(eval $(cmake-package))
