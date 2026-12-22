@@ -1,4 +1,5 @@
 #include "devices.hpp"
+#include "camera_switch.hpp"
 #include "photo.hpp"
 #include "core/v5x.hpp"
 #include "platform.hpp"
@@ -27,6 +28,7 @@ volatile std::sig_atomic_t stopping = 0;
 void stop(int) { stopping = 1; }
 
 struct Options {
+    std::string usbCamera;
     std::string fb, camera, capacity, mxw01, updateUrl, data = "data";
     std::string models = "/usr/share/retrocam/models";
     bool visionDemo = false;
@@ -47,6 +49,11 @@ Options parse(int argc, char** argv)
         };
         if (arg == "--fb") { options.fb = value(); options.simulator = false; }
         else if (arg == "--camera") options.camera = value();
+        else if (arg == "--usb-camera") {
+            options.usbCamera = value();
+            if (options.usbCamera.empty() || options.usbCamera == "csi")
+                throw std::invalid_argument("--usb-camera requires a V4L2 device path");
+        }
         else if (arg == "--touch") options.touch.device = value();
         else if (arg == "--xmin") options.touch.xmin = std::stoi(value());
         else if (arg == "--xmax") options.touch.xmax = std::stoi(value());
@@ -87,14 +94,16 @@ Options parse(int argc, char** argv)
 enum class Page { Camera, Album, Print, Filters, Settings, Update };
 enum class PrintStyle { Floyd, Sierra, Mxw01, EarlyFloyd };
 enum class Action { Camera, Album, Print, Filters, Settings, Capture, Previous, Next,
-                    UsePhoto, Send, Dither, Filter, Power, Cancel, Update, CheckUpdate, Palm, Face };
+                    UsePhoto, Send, Dither, Filter, Power, Cancel, Update, CheckUpdate, Palm, Face, SwitchCamera };
 constexpr std::array<const char*, 6> filters{"Original", "Gamma", "Equalize", "Sharpen", "Floyd-Steinberg", "Sierra"};
 
 class App {
 public:
     App(Options settings, Platform& output)
-        : options(std::move(settings)), platform(output), camera(makeCamera(options.camera))
+        : options(std::move(settings)), platform(output), camera(options.camera, makeCamera)
     {
+        if (options.usbCamera.empty())
+            options.usbCamera = options.camera.empty() || options.camera == "csi" ? "/dev/video0" : options.camera;
         if (options.visionDemo || !options.camera.empty())
             vision = makeVision(options.models, options.visionDemo);
         display = lv_display_create(width, height);
@@ -140,6 +149,7 @@ public:
         while (!stopping && platform.poll()) {
             lv_indev_read(input);
             const auto now = Clock::now();
+            pollCameraSwitch(now);
             if (now >= next) {
                 if (page == Page::Camera) updateCamera();
                 lv_label_set_text(batteryLabel, battery(options.capacity, options.simulator).c_str());
@@ -294,7 +304,7 @@ private:
         const auto minimum = start + std::chrono::milliseconds(900);
         while (!stopping && platform.poll()) {
             const auto now = Clock::now();
-            if (!cameraReady && camera->latest().first) {
+            if (!cameraReady && camera.latest().first) {
                 cameraReady = true;
                 values[2] = {"FIRST FRAME OK", green};
                 paint(2);
@@ -397,8 +407,12 @@ private:
             lv_obj_set_style_border_width(faceWidget, 2, 0);
             lv_obj_set_style_radius(faceWidget, 4, 0);
             lv_obj_add_flag(faceWidget, LV_OBJ_FLAG_HIDDEN);
-            label(root, 337, 64, "VIEWFINDER", dim, 130);
-            label(root, 337, 92, options.camera.empty() ? "Simulated" : (options.camera == "csi" ? "CSI / libcamera" : "USB UVC"), text, 130);
+            if (camera.source().empty())
+                label(root, 337, 64, "VIEWFINDER", dim, 130);
+            else
+                button(336, 52, 132, 37, camera.pending() ? "Switching..." :
+                       camera.source() == "csi" ? "Use USB" : "Use CSI", Action::SwitchCamera);
+            label(root, 337, 92, camera.source().empty() ? "Simulated" : (camera.source() == "csi" ? "CSI / libcamera" : "USB UVC"), text, 130);
             label(root, 337, 119, filters[int(filter)], dim, 130);
             button(336, 157, 132, 47, "Capture", Action::Capture, true);
             button(336, 208, 64, 35, "Palm", Action::Palm, palmEnabled);
@@ -446,13 +460,29 @@ private:
         status = label(root, 14, 246, notice.c_str(), dim);
     }
 
+    void pollCameraSwitch(Clock::time_point now)
+    {
+        const auto result = camera.poll(now);
+        if (result == CameraSwitch::Result::Changed) {
+            lastFrame = {};
+            ++visionGeneration;
+            trackedFace.reset();
+            shutter.reset();
+            notice = camera.source() == "csi" ? "CSI camera active" : "USB camera active";
+        } else if (result == CameraSwitch::Result::NoFrames) {
+            notice = "New camera has no frames; source kept";
+        } else return;
+        if (page == Page::Camera) draw(Page::Camera);
+    }
+
     void updateCamera()
     {
-        auto [frame, message] = camera->latest();
+        auto [frame, message] = camera.latest();
         lastFrame = std::move(frame);
         image(lastFrame ? apply(lastFrame, filter) : Frame{}, 310, 196, 171, 141);
         updateFaceBox();
-        lv_label_set_text(status, message.empty() ? notice.c_str() : message.c_str());
+        lv_label_set_text(status, camera.pending() ? "Waiting for a frame from new camera..." :
+                          message.empty() ? notice.c_str() : message.c_str());
     }
 
     void reloadAlbum()
@@ -521,6 +551,10 @@ private:
                 }
                 break;
             case Action::Settings: confirmPower = false; draw(Page::Settings); break;
+            case Action::SwitchCamera:
+                if (camera.request(camera.source() == "csi" ? options.usbCamera : "csi", Clock::now()))
+                    draw(Page::Camera);
+                break;
             case Action::Capture: {
                 if (!lastFrame) throw std::runtime_error("No camera frame");
                 lastCapture = lastFrame;
@@ -725,7 +759,7 @@ private:
     std::future<void> printJob;
     Options options;
     Platform& platform;
-    std::unique_ptr<Camera> camera;
+    CameraSwitch camera;
     lv_display_t* display = nullptr;
     lv_indev_t* input = nullptr;
     lv_obj_t *root = nullptr, *status = nullptr, *batteryLabel = nullptr, *imageWidget = nullptr;
