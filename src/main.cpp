@@ -1,3 +1,4 @@
+#include "bluetooth_status.hpp"
 #include "devices.hpp"
 #include "photo.hpp"
 #include "core/v5x.hpp"
@@ -84,10 +85,10 @@ Options parse(int argc, char** argv)
     return options;
 }
 
-enum class Page { Camera, Album, Print, Filters, Settings, Update };
+enum class Page { Camera, Album, Print, Filters, Settings, Update, PrinterStatus };
 enum class PrintStyle { Floyd, Sierra, Mxw01, EarlyFloyd };
 enum class Action { Camera, Album, Print, Filters, Settings, Capture, Previous, Next,
-                    UsePhoto, Send, Dither, Filter, Power, Cancel, Update, CheckUpdate, Palm, Face };
+                    UsePhoto, Send, Dither, Filter, Power, Cancel, Update, CheckUpdate, Palm, Face, PrinterStatus, RefreshPrinter };
 constexpr std::array<const char*, 6> filters{"Original", "Gamma", "Equalize", "Sharpen", "Floyd-Steinberg", "Sierra"};
 
 class App {
@@ -160,6 +161,7 @@ public:
                 lv_label_set_text(status, notice.c_str());
             }
             pollUpdate();
+            if (finishBluetoothCheck() && page == Page::PrinterStatus) draw(Page::PrinterStatus);
             pollVision(now);
             lv_timer_handler();
             platform.present();
@@ -272,22 +274,7 @@ private:
         }
         values[5] = storageReady ? Result{"WRITABLE", green} : Result{"NOT WRITABLE", amber};
         paint(5);
-        if (!options.simulator) {
-            std::filesystem::directory_iterator it("/sys/class/bluetooth", err), end;
-            bool detected = false;
-            for (; !err && it != end; it.increment(err)) {
-                const auto name = it->path().filename().string();
-                if (name.size() > 3 && name.compare(0, 3, "hci") == 0 &&
-                    name.find_first_not_of("0123456789", 3) == std::string::npos) {
-                    detected = true;
-                    break;
-                }
-            }
-            values[3] = detected ? Result{"ADAPTER FOUND", green} :
-                err && err != std::errc::no_such_file_or_directory ? Result{"NOT CHECKED", dim} :
-                Result{"NOT DETECTED", amber};
-            paint(3);
-        }
+        startBluetoothCheck();
 
         bool cameraReady = options.camera.empty();
         const auto deadline = start + std::chrono::milliseconds(1800);
@@ -299,7 +286,17 @@ private:
                 values[2] = {"FIRST FRAME OK", green};
                 paint(2);
             }
-            if ((cameraReady && now >= minimum) || now >= deadline) {
+            if (finishBluetoothCheck()) {
+                values[3] = {bluetoothLabel(bluetooth.adapter),
+                    bluetooth.adapter == AdapterState::On ? green :
+                    bluetooth.adapter == AdapterState::NotChecked ? dim : amber};
+                values[4] = {printerLabel(bluetooth.printer),
+                    bluetooth.printer == PrinterState::GattReady ? green :
+                    bluetooth.printer == PrinterState::QueueOnly ? dim : amber};
+                paint(3);
+                paint(4);
+            }
+            if ((cameraReady && !bluetoothCheck.valid() && now >= minimum) || now >= deadline) {
                 if (!cameraReady) {
                     values[2] = {"NO FRAME YET", amber};
                     paint(2);
@@ -421,6 +418,16 @@ private:
             for (int i = 0; i < int(filters.size()); ++i)
                 button(18 + (i % 2) * 226, 84 + (i / 2) * 51, 218, 43, filters[i], Action::Filter,
                        i == int(filter), static_cast<Filter>(i));
+        } else if (page == Page::PrinterStatus) {
+            label(root, 18, 54, "Bluetooth printer", accent);
+            label(root, 18, 87, "Adapter", accent, 110);
+            label(root, 132, 87, bluetoothCheck.valid() ? "CHECKING..." : bluetoothLabel(bluetooth.adapter), text, 330);
+            label(root, 18, 120, "Printer link", accent, 110);
+            label(root, 132, 120, bluetoothCheck.valid() ? "CHECKING..." : printerLabel(bluetooth.printer), text, 330);
+            label(root, 18, 153, options.simulator ? "Simulator does not use host Bluetooth." :
+                "GATT ready does not verify paper or printer health.", dim, 445);
+            button(18, 183, 178, 45, "Refresh status", Action::RefreshPrinter, true);
+            button(207, 183, 120, 45, "Back", Action::Settings);
         } else if (page == Page::Update) {
             label(root, 18, 54, "System update", accent);
             label(root, 18, 85, "Installed   " RETROCAM_VERSION);
@@ -439,8 +446,9 @@ private:
                 button(18, 175, 165, 45, "Confirm power off", Action::Power, true);
                 button(195, 175, 120, 45, "Cancel", Action::Cancel);
             } else {
-                button(18, 175, 165, 45, options.simulator ? "Exit simulator" : "Power off", Action::Power);
-                button(195, 175, 165, 45, "System update", Action::Update);
+                button(18, 175, 142, 45, options.simulator ? "Exit simulator" : "Power off", Action::Power);
+                button(169, 175, 142, 45, "System update", Action::Update);
+                button(320, 175, 142, 45, "Printer status", Action::PrinterStatus);
             }
         }
         status = label(root, 14, 246, notice.c_str(), dim);
@@ -521,6 +529,11 @@ private:
                 }
                 break;
             case Action::Settings: confirmPower = false; draw(Page::Settings); break;
+            case Action::PrinterStatus:
+            case Action::RefreshPrinter:
+                startBluetoothCheck();
+                draw(Page::PrinterStatus);
+                break;
             case Action::Capture: {
                 if (!lastFrame) throw std::runtime_error("No camera frame");
                 lastCapture = lastFrame;
@@ -720,6 +733,46 @@ private:
         if (page == Page::Update) draw(Page::Update);
     }
 
+    void startBluetoothCheck()
+    {
+        if (options.simulator || bluetoothCheck.valid()) return;
+        bluetoothCheck = std::async(std::launch::async,
+            [live = options.blePrint || !options.mxw01.empty(), device = options.mxw01] {
+#ifdef RETROCAM_BLUEZ
+                auto result = probeBluetoothReadOnly(live, device);
+#else
+                (void) device;
+                auto result = BluetoothStatus{AdapterState::NotChecked,
+                    live ? PrinterState::NotChecked : PrinterState::QueueOnly};
+#endif
+                if (result.adapter != AdapterState::NotChecked) return result;
+                // If bluezd is unavailable, sysfs can report existence, never power.
+                std::error_code err;
+                std::filesystem::directory_iterator it("/sys/class/bluetooth", err), end;
+                for (; !err && it != end; it.increment(err)) {
+                    const auto name = it->path().filename().string();
+                    if (name.size() > 3 && name.compare(0, 3, "hci") == 0 &&
+                        name.find_first_not_of("0123456789", 3) == std::string::npos) {
+                        result.adapter = AdapterState::Detected;
+                        return result;
+                    }
+                }
+                if (!err || err == std::errc::no_such_file_or_directory)
+                    result.adapter = AdapterState::NotDetected;
+                return result;
+            });
+    }
+
+    bool finishBluetoothCheck()
+    {
+        if (!bluetoothCheck.valid() || bluetoothCheck.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+            return false;
+        bluetooth = bluetoothCheck.get();
+        return true;
+    }
+
+    BluetoothStatus bluetooth;
+    std::future<BluetoothStatus> bluetoothCheck;
     UpdateStatus update{{}, "Ready to check"};
     std::future<UpdateStatus> updateJob;
     std::future<void> printJob;
