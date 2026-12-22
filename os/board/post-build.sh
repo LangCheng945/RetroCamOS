@@ -18,6 +18,10 @@ for unit in retrocam.service retrocam-poweroff.path sshd.service systemd-network
 done
 mkdir -p "$target/usr/lib/retrocam"
 if [ -x "$target/usr/sbin/bluetoothd" ] || [ -e "$target/usr/lib/systemd/system/bluetooth.service" ]; then
+    test -x "$target/usr/bin/rpicam-vid" && test -x "$target/usr/bin/rpicam-hello" || {
+        echo 'RetroCam full rootfs missing Raspberry Pi CSI camera tools' >&2
+        exit 1
+    }
     touch "$target/usr/lib/retrocam/full"
     ln -sf /usr/lib/systemd/system/wpa_supplicant@.service \
         "$units/multi-user.target.wants/wpa_supplicant@wlan0.service"
