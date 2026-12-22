@@ -43,7 +43,7 @@ class PlanTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 go(disk(),bad)
     def test_rejects_overlap_bad_signature_and_wrong_data_label(self):
-        for offset in (510,594,19160):
+        for offset in (510,594,19576):
             bad=disk()
             bad[offset]=0
             with self.assertRaises(ValueError):
