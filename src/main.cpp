@@ -172,6 +172,13 @@ private:
     struct Binding { App* app; Action action; Filter filter; };
     static constexpr std::uint32_t background = 0x101a1c, panel = 0x223034;
     static constexpr std::uint32_t text = 0xf1ead9, accent = 0xf2b36b, dim = 0xaebfbb;
+    static constexpr int viewX = 8, viewY = 34, viewW = 336, viewH = 212;
+    static constexpr int viewCX = viewX + viewW / 2, viewCY = viewY + viewH / 2;
+    static constexpr int shutterX = 354, shutterY = 48, shutterW = 116, shutterH = 80;
+    static constexpr int toolY = 183, toolW = 55, toolH = 45;
+    static constexpr int faceX = shutterX + shutterW - toolW;
+    static_assert(viewX + viewW < shutterX && shutterX + shutterW < width);
+    static_assert(viewY + viewH < 252 && toolY + toolH < 252 && 312 <= height);
 
     lv_obj_t* label(lv_obj_t* parent, int x, int y, const char* value,
                     std::uint32_t color = text, int maxWidth = 460)
@@ -320,7 +327,7 @@ private:
         return false;
     }
 
-    void button(int x, int y, int w, int h, const char* name, Action action, bool selected = false, Filter choice = Filter::Original)
+    lv_obj_t* button(int x, int y, int w, int h, const char* name, Action action, bool selected = false, Filter choice = Filter::Original)
     {
         auto* obj = lv_button_create(root);
         lv_obj_set_pos(obj, x, y);
@@ -340,6 +347,7 @@ private:
             value.app->nextFilter = value.filter;
             value.app->pending = value.action;
         }, LV_EVENT_CLICKED, binding);
+        return obj;
     }
 
     void image(const Frame& frame, int maxW, int maxH, int centerX, int centerY)
@@ -386,6 +394,16 @@ private:
         for (int i = 0; i < 5; ++i)
             button(8 + i * 94, 274, 88, 38, names[i], static_cast<Action>(i), int(page) == i);
 
+        if (page == Page::Camera) {
+            auto* viewport = lv_obj_create(root);
+            lv_obj_remove_flag(viewport, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_set_pos(viewport, viewX - 1, viewY - 1);
+            lv_obj_set_size(viewport, viewW + 2, viewH + 2);
+            lv_obj_set_style_bg_color(viewport, lv_color_hex(0x080f11), 0);
+            lv_obj_set_style_border_color(viewport, lv_color_hex(panel), 0);
+            lv_obj_set_style_border_width(viewport, 1, 0);
+            lv_obj_set_style_radius(viewport, 0, 0);
+        }
         imageWidget = lv_image_create(root);
         lv_obj_add_flag(imageWidget, LV_OBJ_FLAG_HIDDEN);
         faceWidget = nullptr;
@@ -397,12 +415,13 @@ private:
             lv_obj_set_style_border_width(faceWidget, 2, 0);
             lv_obj_set_style_radius(faceWidget, 4, 0);
             lv_obj_add_flag(faceWidget, LV_OBJ_FLAG_HIDDEN);
-            label(root, 337, 64, "VIEWFINDER", dim, 130);
-            label(root, 337, 92, options.camera.empty() ? "Simulated" : "USB UVC", text, 130);
-            label(root, 337, 119, filters[int(filter)], dim, 130);
-            button(336, 157, 132, 47, "Capture", Action::Capture, true);
-            button(336, 208, 64, 35, "Palm", Action::Palm, palmEnabled);
-            button(404, 208, 64, 35, "Face", Action::Face, faceEnabled);
+            auto* capture = button(shutterX, shutterY, shutterW, shutterH, "Capture", Action::Capture, true);
+            lv_obj_set_style_radius(capture, 22, 0);
+            lv_obj_set_style_text_font(capture, &lv_font_montserrat_18, 0);
+            label(root, shutterX, 139, options.camera.empty() ? "SIM" : "USB camera", dim, shutterW);
+            label(root, shutterX, 158, filters[int(filter)], text, shutterW);
+            button(shutterX, toolY, toolW, toolH, "Palm", Action::Palm, palmEnabled);
+            button(faceX, toolY, toolW, toolH, "Face", Action::Face, faceEnabled);
         } else if (page == Page::Album) {
             image(selected, 310, 196, 171, 141);
             label(root, 337, 62, photos.empty() ? "No photos" :
@@ -443,14 +462,14 @@ private:
                 button(195, 175, 165, 45, "System update", Action::Update);
             }
         }
-        status = label(root, 14, 246, notice.c_str(), dim);
+        status = label(root, 14, page == Page::Camera ? 252 : 246, notice.c_str(), dim);
     }
 
     void updateCamera()
     {
         auto [frame, message] = camera->latest();
         lastFrame = std::move(frame);
-        image(lastFrame ? apply(lastFrame, filter) : Frame{}, 310, 196, 171, 141);
+        image(lastFrame ? apply(lastFrame, filter) : Frame{}, viewW, viewH, viewCX, viewCY);
         updateFaceBox();
         lv_label_set_text(status, message.empty() ? notice.c_str() : message.c_str());
     }
@@ -618,7 +637,7 @@ private:
     {
 #ifdef RETROCAM_SDL
         const std::array<std::pair<int, int>, 9> buttons{{
-            {330, 293}, {341, 105}, {402, 195}, {142, 293}, {402, 178},
+            {330, 293}, {341, 105}, {shutterX + shutterW / 2, shutterY + shutterH / 2}, {142, 293}, {402, 178},
             {382, 111}, {382, 173}, {426, 293}, {52, 293}}};
         const auto tap = [&](int x, int y) {
             if (page == Page::Camera) updateCamera();
@@ -643,8 +662,8 @@ private:
 
         if (options.visionDemo) {
             tap(52, 294);
-            tap(434, 226);
-            tap(365, 226);
+            tap(faceX + toolW / 2, toolY + toolH / 2);
+            tap(shutterX + toolW / 2, toolY + toolH / 2);
             const auto deadline = Clock::now() + std::chrono::seconds(4);
             while (Clock::now() < deadline) {
                 updateCamera();
@@ -667,7 +686,7 @@ private:
         }
         const auto box = *trackedFace;
         const int w = descriptor.header.w, h = descriptor.header.h;
-        const int left = 171 - w / 2, top = 141 - h / 2;
+        const int left = viewCX - w / 2, top = viewCY - h / 2;
         lv_obj_set_pos(faceWidget, left + int(box.x*w), top + int(box.y*h));
         lv_obj_set_size(faceWidget, std::max(2, int(box.w*w)), std::max(2, int(box.h*h)));
         lv_obj_remove_flag(faceWidget, LV_OBJ_FLAG_HIDDEN);
