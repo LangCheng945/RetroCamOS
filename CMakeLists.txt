@@ -98,6 +98,9 @@ if(BUILD_TESTING)
             add_test(NAME sdl_jpeg_simulator COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/simulator.sh"
                      "$<TARGET_FILE:retrocam>" "${CMAKE_CURRENT_BINARY_DIR}" --jpeg)
             set_tests_properties(sdl_jpeg_simulator PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy" TIMEOUT 15)
+            add_test(NAME sdl_cloud_photo_simulator COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/simulator.sh"
+                     "$<TARGET_FILE:retrocam>" "${CMAKE_CURRENT_BINARY_DIR}" --jpeg --cloud-base https://example.invalid)
+            set_tests_properties(sdl_cloud_photo_simulator PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy" TIMEOUT 15)
         endif()
         add_test(NAME sdl_vision_simulator COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/simulator.sh"
                  "$<TARGET_FILE:retrocam>" "${CMAKE_CURRENT_BINARY_DIR}" --vision-demo)
