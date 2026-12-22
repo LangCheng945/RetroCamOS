@@ -396,7 +396,8 @@ private:
 
         if (page == Page::Camera) {
             auto* viewport = lv_obj_create(root);
-            lv_obj_remove_flag(viewport, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_remove_flag(viewport, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_remove_flag(viewport, LV_OBJ_FLAG_SCROLLABLE);
             lv_obj_set_pos(viewport, viewX - 1, viewY - 1);
             lv_obj_set_size(viewport, viewW + 2, viewH + 2);
             lv_obj_set_style_bg_color(viewport, lv_color_hex(0x080f11), 0);
