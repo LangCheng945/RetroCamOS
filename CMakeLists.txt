@@ -89,6 +89,9 @@ if(BUILD_TESTING)
         add_test(NAME sdl_boot_post COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/boot-post.sh"
                  "$<TARGET_FILE:retrocam>" "${CMAKE_CURRENT_BINARY_DIR}")
         set_tests_properties(sdl_boot_post PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy" TIMEOUT 15)
+        add_test(NAME sdl_wifi_demo COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/wifi-demo.sh"
+                 "$<TARGET_FILE:retrocam>" "${CMAKE_CURRENT_BINARY_DIR}")
+        set_tests_properties(sdl_wifi_demo PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy" TIMEOUT 15)
         add_test(NAME sdl_simulator COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/simulator.sh"
                  "$<TARGET_FILE:retrocam>" "${CMAKE_CURRENT_BINARY_DIR}")
         if(RETROCAM_UVC)

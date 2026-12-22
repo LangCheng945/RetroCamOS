@@ -22,6 +22,17 @@ ctest --test-dir build --output-on-failure
 - **Filters** 切換原圖、Gamma、直方圖均衡化、銳化、Floyd–Steinberg 或 Sierra。選擇會立即反映在相機畫面。
 - **Settings** 顯示後端、資料目錄和印表機模式，提供二次確認的結束或關機操作。
 
+### Wi-Fi 觸控介面預覽（選用）
+
+```sh
+./build/retrocam --wifi-demo --data ./data
+ctest --test-dir build -R sdl_wifi_demo --output-on-failure
+```
+
+在 **Settings → Wi-Fi demo** 點選模擬掃描結果或手動輸入 SSID。鍵盤可切換小寫、大寫、數字與兩組符號，另有空白與退格；密碼預設遮蔽並可手動顯示。取消、離開頁面及模擬完成時會清除輸入的密碼。請只使用假資料。
+
+這是 **SDL 離線原型**：掃描結果和連線狀態均為模擬，無法偵測或連接實際網路，不會修改或保存網路設定、也不影響離線拍照。實機觸控、網路後端、重開機連線及繁中介面未完成。
+
 BLE 真實列印須提供特定型號的正式 GATT 及列印資料協議。預設程式採用 PBM spool。串接方式請見 [BLE 協議介面](docs/architecture.md#ble)。
 
 ## RetroCam OS

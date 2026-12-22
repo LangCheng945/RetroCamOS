@@ -4,6 +4,7 @@
 #include "platform.hpp"
 #include "update.hpp"
 #include "vision.hpp"
+#include "wifi_demo.hpp"
 #include <lvgl.h>
 
 #include <algorithm>
@@ -29,7 +30,7 @@ void stop(int) { stopping = 1; }
 struct Options {
     std::string fb, camera, capacity, mxw01, updateUrl, data = "data";
     std::string models = "/usr/share/retrocam/models";
-    bool visionDemo = false;
+    bool visionDemo = false, wifiDemo = false, wifiExercise = false;
     TouchConfig touch;
     int frames = 0;
     bool boot = false, exercise = false, blePrint = false;
@@ -60,6 +61,8 @@ Options parse(int argc, char** argv)
         else if (arg == "--mxw01") options.mxw01 = value();
         else if (arg == "--models") options.models = value();
         else if (arg == "--vision-demo") options.visionDemo = true;
+        else if (arg == "--wifi-demo") options.wifiDemo = true;
+        else if (arg == "--exercise-wifi") options.wifiExercise = true;
         else if (arg == "--update-url") options.updateUrl = value();
         else if (arg == "--data") options.data = value();
         else if (arg == "--exercise") options.exercise = true;
@@ -70,6 +73,11 @@ Options parse(int argc, char** argv)
     }
     if (options.visionDemo && (!options.simulator || !options.camera.empty()))
         throw std::invalid_argument("Vision demo requires the simulated SDL camera");
+    if (options.wifiDemo && !options.simulator)
+        throw std::invalid_argument("Wi-Fi demo requires SDL; no real network support");
+    if (options.wifiExercise && (!options.wifiDemo || !options.camera.empty() || options.blePrint ||
+        !options.mxw01.empty() || options.exercise || options.visionDemo))
+        throw std::invalid_argument("Wi-Fi exercise requires --wifi-demo and simulated devices");
     if (options.jpeg && !jpegAvailable()) throw std::invalid_argument("JPEG codec unavailable");
     if (!options.mxw01.empty() && options.blePrint) throw std::invalid_argument("Select one printer profile");
 #ifndef RETROCAM_BLUEZ
@@ -84,10 +92,11 @@ Options parse(int argc, char** argv)
     return options;
 }
 
-enum class Page { Camera, Album, Print, Filters, Settings, Update };
+enum class Page { Camera, Album, Print, Filters, Settings, Update, Wifi, WifiScan };
 enum class PrintStyle { Floyd, Sierra, Mxw01, EarlyFloyd };
 enum class Action { Camera, Album, Print, Filters, Settings, Capture, Previous, Next,
-                    UsePhoto, Send, Dither, Filter, Power, Cancel, Update, CheckUpdate, Palm, Face };
+                    UsePhoto, Send, Dither, Filter, Power, Cancel, Update, CheckUpdate, Palm, Face, WifiOpen, WifiScan, WifiSelect, WifiSSID, WifiPassword,
+                    WifiReveal, WifiMode, WifiSpace, WifiErase, WifiKey, WifiConnect, WifiCancel };
 constexpr std::array<const char*, 6> filters{"Original", "Gamma", "Equalize", "Sharpen", "Floyd-Steinberg", "Sierra"};
 
 class App {
@@ -130,6 +139,7 @@ public:
     {
         if (options.boot && !showBootPost()) return;
         draw(Page::Camera);
+        if (options.wifiExercise) { exerciseWifi(); return; }
         if (options.exercise) {
             exercise();
             return;
@@ -160,6 +170,7 @@ public:
                 lv_label_set_text(status, notice.c_str());
             }
             pollUpdate();
+            if (wifi.tick(now) && page == Page::Wifi) draw(Page::Wifi);
             pollVision(now);
             lv_timer_handler();
             platform.present();
@@ -169,7 +180,7 @@ public:
     }
 
 private:
-    struct Binding { App* app; Action action; Filter filter; };
+    struct Binding { App* app; Action action; Filter filter; int data; };
     static constexpr std::uint32_t background = 0x101a1c, panel = 0x223034;
     static constexpr std::uint32_t text = 0xf1ead9, accent = 0xf2b36b, dim = 0xaebfbb;
 
@@ -320,7 +331,7 @@ private:
         return false;
     }
 
-    void button(int x, int y, int w, int h, const char* name, Action action, bool selected = false, Filter choice = Filter::Original)
+    void button(int x, int y, int w, int h, const char* name, Action action, bool selected = false, Filter choice = Filter::Original, int data = 0)
     {
         auto* obj = lv_button_create(root);
         lv_obj_set_pos(obj, x, y);
@@ -328,16 +339,23 @@ private:
         lv_obj_set_style_radius(obj, 6, 0);
         lv_obj_set_style_bg_color(obj, lv_color_hex(selected ? accent : panel), 0);
         lv_obj_set_style_shadow_width(obj, 0, 0);
+        if (page == Page::Wifi || page == Page::WifiScan) lv_obj_set_style_pad_all(obj, 2, 0);
         auto* caption = lv_label_create(obj);
         lv_label_set_text(caption, name);
+        if (page == Page::Wifi || page == Page::WifiScan) {
+            lv_obj_set_width(caption, w - 8);
+            lv_label_set_long_mode(caption, LV_LABEL_LONG_MODE_DOTS);
+            lv_obj_set_style_text_align(caption, LV_TEXT_ALIGN_CENTER, 0);
+        }
         lv_obj_set_style_text_color(caption, lv_color_hex(selected ? background : text), 0);
         lv_obj_center(caption);
         auto* binding = &bindings[buttonCount++];
-        *binding = {this, action, choice};
+        *binding = {this, action, choice, data};
         lv_obj_add_event_cb(obj, [](lv_event_t* event) {
             const auto value = *static_cast<Binding*>(lv_event_get_user_data(event));
             // Rebuild after LVGL finishes dispatching the click.
             value.app->nextFilter = value.filter;
+            value.app->nextData = value.data;
             value.app->pending = value.action;
         }, LV_EVENT_CLICKED, binding);
     }
@@ -372,6 +390,8 @@ private:
             shutter.reset();
             trackedFace.reset();
         }
+        if ((page == Page::Wifi || page == Page::WifiScan) &&
+            target != Page::Wifi && target != Page::WifiScan) wifi.leave();
         page = target;
         root = lv_screen_active();
         lv_obj_clean(root);
@@ -421,6 +441,8 @@ private:
             for (int i = 0; i < int(filters.size()); ++i)
                 button(18 + (i % 2) * 226, 84 + (i / 2) * 51, 218, 43, filters[i], Action::Filter,
                        i == int(filter), static_cast<Filter>(i));
+        } else if (page == Page::Wifi || page == Page::WifiScan) {
+            drawWifi();
         } else if (page == Page::Update) {
             label(root, 18, 54, "System update", accent);
             label(root, 18, 85, "Installed   " RETROCAM_VERSION);
@@ -441,9 +463,71 @@ private:
             } else {
                 button(18, 175, 165, 45, options.simulator ? "Exit simulator" : "Power off", Action::Power);
                 button(195, 175, 165, 45, "System update", Action::Update);
+                if (options.wifiDemo) button(369, 175, 103, 45, "Wi-Fi demo", Action::WifiOpen);
             }
         }
         status = label(root, 14, 246, notice.c_str(), dim);
+        if (page == Page::Wifi || page == Page::WifiScan) lv_obj_add_flag(status, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    void drawWifi()
+    {
+        label(root, 14, 38, "Wi-Fi demo only  /  no network access", accent);
+        if (page == Page::WifiScan) {
+            label(root, 14, 66, "Simulated scan results", dim);
+            for (int i = 0; i < static_cast<int>(WifiDemo::networks.size()); ++i)
+                button(14, 92 + i * 46, 452, 40, WifiDemo::networks[i], Action::WifiSelect, false,
+                       Filter::Original, i);
+            button(14, 190, 185, 40, "Enter SSID manually", Action::WifiSelect, false,
+                   Filter::Original, -1);
+            button(209, 190, 110, 40, "Back", Action::WifiOpen);
+            return;
+        }
+
+        using State = WifiDemo::State;
+        const bool connecting = wifi.state == State::Connecting;
+        const char* state = "Demo credentials are never saved";
+        switch (wifi.state) {
+        case State::Idle: break;
+        case State::Connecting: state = "Demo: simulating connection..."; break;
+        case State::DemoSuccess: state = "Demo: success simulated; still offline"; break;
+        case State::DemoFailure: state = "Demo: simulated failure; retry or scan"; break;
+        case State::Cancelled: state = "Demo: cancelled; password cleared"; break;
+        case State::Invalid: state = "Enter an SSID and 8+ password characters, or leave empty"; break;
+        }
+        auto* message = label(root, 14, 66, state, dim);
+        lv_label_set_long_mode(message, LV_LABEL_LONG_MODE_WRAP);
+        if (connecting) {
+            button(14, 117, 120, 42, "Cancel", Action::WifiCancel);
+            return;
+        }
+
+        const auto ssidCaption = "SSID: " + (wifi.ssid.empty() ? std::string("(empty)") : wifi.ssid);
+        const auto passCaption = "Pass: " + wifi.passwordText();
+        // The last 19 ASCII characters remain visible as the user types.
+        const auto clip = [](const std::string& s) {
+            return s.size() > 24 ? s.substr(0, 5) + "..." + s.substr(s.size()-16) : s;
+        };
+        button(8, 103, 209, 30, clip(ssidCaption).c_str(), Action::WifiSSID, !wifi.passwordField);
+        button(222, 103, 192, 30, clip(passCaption).c_str(), Action::WifiPassword, wifi.passwordField);
+        button(419, 103, 53, 30, wifi.reveal ? "Hide" : "Show", Action::WifiReveal);
+
+        using Mode = WifiDemo::Mode;
+        const auto available = WifiDemo::keys(wifi.mode);
+        for (std::size_t i = 0; i < available.size(); ++i) {
+            const char caption[] = {available[i], '\0'};
+            button(8 + static_cast<int>(i % 10) * 47, 138 + static_cast<int>(i / 10) * 31, 42, 28,
+                   caption, Action::WifiKey, false, Filter::Original, available[i]);
+        }
+        button(8, 233, 58, 34, wifi.mode == Mode::Lower ? "Shift" :
+               wifi.mode == Mode::Upper ? "123" : wifi.mode == Mode::Numbers ? "#+=" : "abc",
+               Action::WifiMode);
+        button(71, 233, 70, 34, "Space", Action::WifiSpace);
+        button(146, 233, 62, 34, "Delete", Action::WifiErase);
+        button(213, 233, 75, 34, "Scan", Action::WifiScan);
+        button(293, 233, 92, 34, wifi.state == State::DemoFailure ? "Retry" : "Connect",
+               Action::WifiConnect, true);
+        button(390, 233, 82, 34, "Cancel", Action::WifiCancel);
     }
 
     void updateCamera()
@@ -512,6 +596,22 @@ private:
                 trackedFace.reset();
                 draw(Page::Camera);
                 break;
+            case Action::WifiOpen: draw(Page::Wifi); break;
+            case Action::WifiScan: wifi.leave(); draw(Page::WifiScan); break;
+            case Action::WifiSelect:
+                wifi.choose(nextData < 0 ? "" : WifiDemo::networks.at(static_cast<std::size_t>(nextData)));
+                draw(Page::Wifi); break;
+            case Action::WifiSSID: wifi.edit(false); draw(Page::Wifi); break;
+            case Action::WifiPassword: wifi.edit(true); draw(Page::Wifi); break;
+            case Action::WifiReveal: wifi.reveal = !wifi.reveal; draw(Page::Wifi); break;
+            case Action::WifiMode:
+                wifi.mode = static_cast<WifiDemo::Mode>((static_cast<int>(wifi.mode) + 1) % 4);
+                draw(Page::Wifi); break;
+            case Action::WifiSpace: wifi.key(' '); draw(Page::Wifi); break;
+            case Action::WifiErase: wifi.erase(); draw(Page::Wifi); break;
+            case Action::WifiKey: wifi.key(static_cast<char>(nextData)); draw(Page::Wifi); break;
+            case Action::WifiConnect: wifi.connect(Clock::now()); draw(Page::Wifi); break;
+            case Action::WifiCancel: wifi.cancel(); draw(Page::Wifi); break;
             case Action::Update: draw(Page::Update); break;
             case Action::CheckUpdate:
                 if (!updateJob.valid()) {
@@ -614,25 +714,89 @@ private:
         dispatch(action);
     }
 
+    void tapForExercise(int x, int y)
+    {
+#ifdef RETROCAM_SDL
+        if (page == Page::Camera) updateCamera();
+        lv_refr_now(display);
+        platform.present();
+        sdlTestTap(x, y);
+        for (int event = 0; event < 10 && !pending; ++event) {
+            if (!platform.poll()) throw std::runtime_error("Simulator closed during test");
+            lv_indev_read(input);
+        }
+        if (!pending) throw std::runtime_error("Simulated tap did not activate a button at " +
+                                               std::to_string(x) + "," + std::to_string(y));
+        handlePendingAction();
+#else
+        (void)x; (void)y;
+#endif
+    }
+
+    void exerciseWifi()
+    {
+#ifdef RETROCAM_SDL
+        using State = WifiDemo::State;
+        const auto verify = [](bool result) {
+            if (!result) throw std::runtime_error("Wi-Fi demo regression");
+        };
+        const auto tap = [&](int x, int y) { tapForExercise(x, y); };
+        tap(426, 293); // Settings
+        tap(420, 195); // Wi-Fi demo
+        tap(250, 250); // Scan
+        verify(page == Page::WifiScan);
+        tap(230, 155); // Unavailable fixture
+        verify(wifi.ssid == WifiDemo::networks[1] && wifi.passwordField);
+        tap(27, 150);  // q
+        tap(34, 250);  // Uppercase
+        tap(27, 150);  // Q
+        tap(34, 250);  // Numbers
+        tap(27, 150);  // 1
+        tap(27, 181);  // !
+        tap(34, 250);  // Symbols
+        tap(27, 150);  // {
+        tap(101, 250); // space
+        tap(170, 250); // delete space
+        verify(wifi.passwordText() == "*****");
+        tap(446, 118); // Show
+        verify(wifi.passwordText() == "qQ1!{");
+        tap(446, 118); // Hide
+        verify(wifi.passwordText() == "*****");
+        tap(337, 250); // Reject short password
+        verify(wifi.state == State::Invalid);
+        tap(420, 250); // Cancel and clear
+        verify(wifi.state == State::Cancelled && wifi.passwordText().empty());
+        tap(337, 250); // Demo connection (open fixture)
+        verify(wifi.state == State::Connecting && wifi.tick(Clock::now() + std::chrono::seconds(1)));
+        verify(wifi.state == State::DemoFailure);
+        draw(Page::Wifi);
+        tap(337, 250); // Retry before cancellation
+        verify(wifi.state == State::Connecting);
+        tap(60, 135);  // Cancel attempt before its deadline
+        verify(wifi.state == State::Cancelled && !wifi.tick(Clock::now() + std::chrono::seconds(1)));
+        tap(250, 250); // Scan
+        tap(100, 210); // Manual SSID
+        verify(wifi.ssid.empty() && !wifi.passwordField);
+        tap(27, 150);
+        verify(wifi.ssid == "q");
+        tap(337, 250);
+        verify(wifi.state == State::Connecting && wifi.tick(Clock::now() + std::chrono::seconds(1)));
+        verify(wifi.state == State::DemoSuccess);
+        draw(Page::Wifi);
+        tap(52, 293);  // Camera
+        tap(402, 180); // Offline photo
+        verify(page == Page::Camera && std::filesystem::exists(lastPhoto));
+        std::clog << "Wi-Fi demo exercised; no network access\n";
+#endif
+    }
+
     void exercise()
     {
 #ifdef RETROCAM_SDL
         const std::array<std::pair<int, int>, 9> buttons{{
             {330, 293}, {341, 105}, {402, 195}, {142, 293}, {402, 178},
             {382, 111}, {382, 173}, {426, 293}, {52, 293}}};
-        const auto tap = [&](int x, int y) {
-            if (page == Page::Camera) updateCamera();
-            lv_refr_now(display);
-            platform.present();
-            sdlTestTap(x, y);
-            for (int event = 0; event < 10 && !pending; ++event) {
-                if (!platform.poll()) throw std::runtime_error("Simulator closed during test");
-                lv_indev_read(input);
-            }
-            if (!pending) throw std::runtime_error("Simulated tap did not activate a button at " +
-                                                   std::to_string(x) + "," + std::to_string(y));
-            handlePendingAction();
-        };
+        const auto tap = [&](int x, int y) { tapForExercise(x, y); };
         for (const auto& [x, y] : buttons) tap(x, y);
         tap(426, 293);
         tap(267, 195);
@@ -732,8 +896,9 @@ private:
     std::array<std::uint16_t, width * 24> displayBuffer{};
     std::vector<std::uint16_t> pixels;
     lv_image_dsc_t descriptor{};
-    std::array<Binding, 16> bindings{};
-    int buttonCount = 0;
+    std::array<Binding, 48> bindings{};
+    int buttonCount = 0, nextData = 0;
+    WifiDemo wifi;
     std::optional<Action> pending;
     Filter filter = Filter::Original, nextFilter = Filter::Original;
     Frame lastFrame, lastCapture, selected, printSource;
