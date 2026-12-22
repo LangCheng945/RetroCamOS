@@ -398,7 +398,7 @@ private:
             lv_obj_set_style_radius(faceWidget, 4, 0);
             lv_obj_add_flag(faceWidget, LV_OBJ_FLAG_HIDDEN);
             label(root, 337, 64, "VIEWFINDER", dim, 130);
-            label(root, 337, 92, options.camera.empty() ? "Simulated" : "USB UVC", text, 130);
+            label(root, 337, 92, options.camera.empty() ? "Simulated" : (options.camera == "csi" ? "CSI / libcamera" : "USB UVC"), text, 130);
             label(root, 337, 119, filters[int(filter)], dim, 130);
             button(336, 157, 132, 47, "Capture", Action::Capture, true);
             button(336, 208, 64, 35, "Palm", Action::Palm, palmEnabled);
