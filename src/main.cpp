@@ -327,13 +327,13 @@ private:
         return false;
     }
 
-    lv_obj_t* button(int x, int y, int w, int h, const char* name, Action action, bool selected = false, Filter choice = Filter::Original)
+    lv_obj_t* button(int x, int y, int w, int h, const char* name, Action action, bool selected = false, Filter choice = Filter::Original, bool shutterControl = false)
     {
         auto* obj = lv_button_create(root);
         lv_obj_set_pos(obj, x, y);
         lv_obj_set_size(obj, w, h);
         lv_obj_set_style_radius(obj, 6, 0);
-        lv_obj_set_style_bg_color(obj, lv_color_hex(selected ? accent : panel), 0);
+        lv_obj_set_style_bg_color(obj, lv_color_hex(shutterControl ? 0xf2a081 : selected ? accent : panel), 0);
         lv_obj_set_style_shadow_width(obj, 0, 0);
         auto* caption = lv_label_create(obj);
         lv_label_set_text(caption, name);
@@ -400,8 +400,8 @@ private:
             lv_obj_remove_flag(viewport, LV_OBJ_FLAG_SCROLLABLE);
             lv_obj_set_pos(viewport, viewX - 1, viewY - 1);
             lv_obj_set_size(viewport, viewW + 2, viewH + 2);
-            lv_obj_set_style_bg_color(viewport, lv_color_hex(0x080f11), 0);
-            lv_obj_set_style_border_color(viewport, lv_color_hex(panel), 0);
+            lv_obj_set_style_bg_color(viewport, lv_color_hex(0x111011), 0);
+            lv_obj_set_style_border_color(viewport, lv_color_hex(0xb89a63), 0);
             lv_obj_set_style_border_width(viewport, 1, 0);
             lv_obj_set_style_radius(viewport, 0, 0);
         }
@@ -416,7 +416,7 @@ private:
             lv_obj_set_style_border_width(faceWidget, 2, 0);
             lv_obj_set_style_radius(faceWidget, 4, 0);
             lv_obj_add_flag(faceWidget, LV_OBJ_FLAG_HIDDEN);
-            auto* capture = button(shutterX, shutterY, shutterW, shutterH, "Capture", Action::Capture, true);
+            auto* capture = button(shutterX, shutterY, shutterW, shutterH, "Capture", Action::Capture, true, Filter::Original, true);
             lv_obj_set_style_radius(capture, 22, 0);
             lv_obj_set_style_text_font(capture, &lv_font_montserrat_18, 0);
             label(root, shutterX, 139, options.camera.empty() ? "SIM" : "USB camera", dim, shutterW);
@@ -472,7 +472,8 @@ private:
         lastFrame = std::move(frame);
         image(lastFrame ? apply(lastFrame, filter) : Frame{}, viewW, viewH, viewCX, viewCY);
         updateFaceBox();
-        lv_label_set_text(status, message.empty() ? notice.c_str() : message.c_str());
+        const char* statusText = !message.empty() ? message.c_str() : !lastFrame ? "Camera unavailable" : notice.c_str();
+        lv_label_set_text(status, statusText);
     }
 
     void reloadAlbum()
