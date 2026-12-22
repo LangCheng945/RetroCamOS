@@ -6,6 +6,7 @@ RequiresMountsFor=/data
 [Service]
 User=retrocam
 Group=retrocam
+SupplementaryGroups=video
 RuntimeDirectory=retrocam
 RuntimeDirectoryMode=0750
 Environment=RETROCAM_DATA=/data/camera

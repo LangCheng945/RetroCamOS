@@ -1,0 +1,5 @@
+# libcamera 0.4.0 DMA heaps, used by the non-root RetroCam service.
+# Media and V4L2 nodes already use the video group in systemd's 50-udev-default.rules.
+SUBSYSTEM=="dma_heap", KERNEL=="linux,cma", GROUP="video", MODE="0660"
+SUBSYSTEM=="dma_heap", KERNEL=="reserved", GROUP="video", MODE="0660"
+SUBSYSTEM=="dma_heap", KERNEL=="system", GROUP="video", MODE="0660"
