@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodic opt-in legacy Drive photo retry
+
+[Timer]
+OnBootSec=45s
+OnUnitInactiveSec=60s
+Unit=retrocam-drive.service
+
+[Install]
+WantedBy=timers.target
